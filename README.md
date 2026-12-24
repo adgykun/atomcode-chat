@@ -1,12 +1,14 @@
 # atomcode-chat
 
-用 GitHub Actions 定时操控 **AtomCode 模型对话**：每 2 小时一档，自动完成 CLI 登录授权 → 发一条提问 → 把回答存进仓库。
+用 GitHub Actions 操控 **AtomCode 模型对话**：CLI 登录授权 → 发一条提问 → 把回答存进仓库。
+
+> **当前阶段：测试用，只手动触发**（cron 已移除）。没有固定任务，验证无误再决定要不要恢复定时。
 
 | 项 | 说明 |
 | --- | --- |
-| 触发 | `cron: '0 */2 * * *'`（12 档/天）+ 手动 `workflow_dispatch`（可带自定义提示词） |
-| 对话 | `atomcode -p "<prompt>" --output-format text`，提示词按 `prompts.txt` 每天轮换 |
-| 记录 | `runs/YYYY-MM.jsonl`，每行一条：时间、提示词、回答、退出码、耗时 |
+| 触发 | 仅 `workflow_dispatch`，可选 prompt 与 model |
+| 对话 | `atomcode -p "<prompt>" --output-format text`（可加 `--model`），提示词可按 `prompts.txt` 轮换 |
+| 记录 | `runs/YYYY-MM.jsonl`，每行一条：时间、提示词、模型、回答、退出码、耗时 |
 | 告警 | 失败推飞书，同一异常 8 小时内只推一次 |
 
 ## 凭据
@@ -16,15 +18,49 @@
 | `ATOMGIT_COOKIE` | 是 | atomgit.com 的完整 cookie。**由 `atomgit-grow` 仓库每轮自动同步过来**，不用手动维护 |
 | `FEISHU_WEBHOOK` | 可选 | 飞书群机器人 webhook，配了才推异常 |
 
-`ATOMGIT_COOKIE` 的同步链路：`atomgit-grow` 每轮续期 cookie 后，用 `GH_PAT_WRITE` 把最新值写进本仓库 secret，
-所以只要那边在跑，这里的登录态就一直新鲜。首次使用可手动跑一次 `atomgit-grow` 触发同步。
-
 ## 手动跑一次
 
 Actions 页 → `atomcode-chat` → Run workflow：
 
-- 留空 prompt：用 `prompts.txt` 里当天的轮换提示词；
-- 填 prompt：本次就用这句，不影响轮换。
+- `prompt`：留空用 `prompts.txt` 的轮换提示词，填了就用这句；
+- `model`：留空用默认 `AtomGit-Qwen4-35B-A3B`；可填 `AtomGit-glm5.3-flash` 试试切换。
+
+脚本侧对应环境变量：`ATOMCODE_PROMPT`、`ATOMCODE_MODEL`。
+
+## 模型切换（实测）
+
+配置文件 `~/.atomcode/config.toml` 里有两个模型：
+
+| 配置名 | 实际模型 | 上下文 | 当前套餐能否用 |
+| --- | --- | --- | --- |
+| `AtomGit-Qwen4-35B-A3B`（默认） | `Qwen4-35B-A3B` | 1,000,000 | ✅ 可用 |
+| `AtomGit-glm5.3-flash` | `glm5.3-flash` | 512,000 | ❌ 403，`model is not enabled for codingplan 'Lite-beta'` |
+
+切换方式就是 CLI 的 `--model`（或 `--provider`）参数，底层等价于改请求体里的 `model` 字段：
+
+```bash
+atomcode -p "reply with exactly: ok" --model AtomGit-glm5.3-flash
+```
+
+调用不存在的模型名（如 `no-such-model`）返回的是同一句 403 文案，说明校验在服务端、按套餐白名单放行。
+
+## 接口（抓包结果）
+
+对话走 OpenAI 兼容接口：
+
+```
+POST https://llm-api.atomgit.com/v1/chat/completions
+content-type: application/json
+authorization: Bearer <AtomCode 登录后的 OAuth token>   # 来自 ~/.atomcode/auth.toml，不是 atomgit cookie
+user-agent: atomcode/5.3.0
+
+{"model":"Qwen4-35B-A3B","messages":[{"role":"system",...},{"role":"user",...}]}
+```
+
+- 一次对话会发两个请求：主对话 + 一个「给会话起标题」的小请求，都是同一个 endpoint；
+- `model` 字段就是切换模型的开关：默认传 `Qwen4-35B-A3B`，用 `--model AtomGit-glm5.3-flash` 时传的是配置名 `AtomGit-glm5.3-flash`；
+- 403 响应形如 `{"error":{"message":"model is not enabled for codingplan 'Lite-beta'","type":"auth_error","code":"403"}}`；
+- 令牌是 OAuth access token，不是 cookie；cookie 只在 `atomcode login` 授权那一步用得到。
 
 ## 登录是怎么过的
 
@@ -38,7 +74,8 @@ Actions 页 → `atomcode-chat` → Run workflow：
 pip install -r requirements.txt
 python -m playwright install chromium
 export ATOMGIT_COOKIE="…; …"
-export ATOMCODE_PROMPT="用一句话介绍你自己"   # 可选
+export ATOMCODE_PROMPT="用一句话介绍你自己"      # 可选
+export ATOMCODE_MODEL="AtomGit-glm5.3-flash"    # 可选，默认 Qwen
 python atomcode_chat.py
 ```
 
