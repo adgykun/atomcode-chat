@@ -1,13 +1,15 @@
 name: atomcode-chat
 
 on:
-  schedule:
-    # GitHub 免费版 schedule 会随机延迟 3~7 小时，用 2 小时一档对抗；脚本幂等，重复跑只是多聊一次。
-    - cron: '0 */2 * * *'
+  # 测试阶段：不自动跑，只手动触发
   workflow_dispatch:
     inputs:
       prompt:
-        description: '自定义提示词（留空则用 prompts.txt 当天轮换的那条）'
+        description: '提示词（留空则用 prompts.txt 当天轮换的那条）'
+        required: false
+        default: ''
+      model:
+        description: '模型（留空用默认 Qwen4-35B-A3B；可填 AtomGit-glm5.3-flash）'
         required: false
         default: ''
 
@@ -61,6 +63,7 @@ jobs:
         env:
           ATOMGIT_COOKIE: ${{ secrets.ATOMGIT_COOKIE }}
           ATOMCODE_PROMPT: ${{ github.event.inputs.prompt }}
+          ATOMCODE_MODEL: ${{ github.event.inputs.model }}
         run: |
           set -o pipefail
           python atomcode_chat.py | tee chat-report.jsonl
