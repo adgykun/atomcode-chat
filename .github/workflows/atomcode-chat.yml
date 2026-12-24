@@ -1,0 +1,121 @@
+name: atomcode-chat
+
+on:
+  schedule:
+    # GitHub 免费版 schedule 会随机延迟 3~7 小时，用 2 小时一档对抗；脚本幂等，重复跑只是多聊一次。
+    - cron: '0 */2 * * *'
+  workflow_dispatch:
+    inputs:
+      prompt:
+        description: '自定义提示词（留空则用 prompts.txt 当天轮换的那条）'
+        required: false
+        default: ''
+
+concurrency:
+  group: atomcode-chat
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  chat:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      TZ: Asia/Shanghai
+      PYTHONUTF8: "1"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt
+          python -m playwright install --with-deps chromium
+
+      - name: Check credentials
+        id: credentials
+        shell: bash
+        env:
+          ATOMGIT_COOKIE: ${{ secrets.ATOMGIT_COOKIE }}
+        run: |
+          if [ -n "${ATOMGIT_COOKIE:-}" ]; then
+            echo "available=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "available=false" >> "$GITHUB_OUTPUT"
+            echo "::notice title=Atomcode Chat::ATOMGIT_COOKIE 未配置，跳过。先跑一次 atomgit-grow 触发同步。"
+          fi
+
+      - name: Run conversation
+        id: chat
+        if: steps.credentials.outputs.available == 'true'
+        shell: bash
+        env:
+          ATOMGIT_COOKIE: ${{ secrets.ATOMGIT_COOKIE }}
+          ATOMCODE_PROMPT: ${{ github.event.inputs.prompt }}
+        run: |
+          set -o pipefail
+          python atomcode_chat.py | tee chat-report.jsonl
+          rc=${PIPESTATUS[0]}
+          exit "$rc"
+
+      - name: Commit transcript
+        if: always() && steps.credentials.outputs.available == 'true'
+        shell: bash
+        run: |
+          if [ -z "$(git status --porcelain -- runs)" ]; then
+            echo "no transcript change"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add runs
+          git commit -m "chore: transcript $(date -u +%Y-%m-%dT%H:%MZ)"
+          git push
+
+      - name: Feishu alert on anomaly
+        if: always()
+        shell: bash
+        env:
+          FEISHU_WEBHOOK: ${{ secrets.FEISHU_WEBHOOK }}
+          JOB_STATUS: ${{ job.status }}
+          OUTCOME_CHAT: ${{ steps.chat.outcome }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          set -u
+          bad=""
+          [ "$JOB_STATUS" != "success" ] && bad="job=$JOB_STATUS"
+          [ "${OUTCOME_CHAT:-}" = "failure" ] && bad="${bad:+$bad、}对话失败"
+          if [ -z "$bad" ]; then echo "no anomaly"; exit 0; fi
+          if [ -z "${FEISHU_WEBHOOK:-}" ]; then echo "::warning title=Feishu::FEISHU_WEBHOOK not set"; exit 0; fi
+          fp=$(printf '%s' "$bad" | md5sum | cut -d' ' -f1)
+          now=$(date -u +%s)
+          if [ -f .alert-state.json ]; then
+            last_fp=$(python3 -c "import json;print(json.load(open('.alert-state.json')).get('fp',''))" 2>/dev/null || true)
+            last_at=$(python3 -c "import json;print(json.load(open('.alert-state.json')).get('at',0))" 2>/dev/null || true)
+            if [ "$last_fp" = "$fp" ] && [ -n "${last_at:-}" ] && [ $((now - last_at)) -lt 28800 ]; then
+              echo "same anomaly within 8h, skip alert"; exit 0
+            fi
+          fi
+          text=$(printf 'atomcode-chat 异常｜%s\n失败项：%s\n时间：%s\n%s' "$EVENT_NAME" "$bad" "$(date '+%Y-%m-%d %H:%M')" "$RUN_URL")
+          payload=$(python3 -c "import json,sys;print(json.dumps({'msg_type':'text','content':{'text':sys.argv[1]}},ensure_ascii=False))" "$text")
+          resp=$(curl -sS -m 20 -H 'Content-Type: application/json' -d "$payload" "$FEISHU_WEBHOOK" || echo '{"code":-1}')
+          echo "feishu: $resp"
+          case "$resp" in
+            *'"code":0'*)
+              printf '{"fp":"%s","at":%s}' "$fp" "$now" > .alert-state.json
+              git config user.name "github-actions[bot]"
+              git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+              git add -f .alert-state.json && git commit -m "chore: alert state" && git push || echo "state push failed (non-fatal)"
+              ;;
+            *) echo "::warning title=Feishu::alert send failed" ;;
+          esac
