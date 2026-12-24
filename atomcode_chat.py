@@ -7,6 +7,7 @@
 环境变量：
     ATOMGIT_COOKIE   必需，atomgit.com 的完整 cookie 串（由 atomgit-grow 仓库自动同步）
     ATOMCODE_PROMPT  可选，覆盖默认提示词（不填则按 prompts.txt 每天轮换）
+    ATOMCODE_MODEL   可选，指定模型（如 AtomGit-glm5.3-flash；默认用配置里的 AtomGit-Qwen4-35B-A3B）
     ATOMCODE_BIN     可选，指定已安装的 atomcode 可执行文件
     ATOMCODE_TIMEOUT 可选，对话超时秒数，默认 240
 
@@ -137,9 +138,12 @@ def login(binary: str, cookie: str, *, timeout_s: int = 180) -> dict:
     return {"url": url, "button": clicked, "authorized": authorized, "logged_in": logged}
 
 
-def chat(binary: str, prompt: str, *, timeout_s: int) -> dict:
+def chat(binary: str, prompt: str, *, timeout_s: int, model: str = "") -> dict:
     started = time.time()
-    proc = subprocess.run([binary, "-p", prompt, "--no-telemetry", "--output-format", "text"],
+    cmd = [binary, "-p", prompt, "--no-telemetry", "--output-format", "text"]
+    if model:
+        cmd += ["--model", model]
+    proc = subprocess.run(cmd,
                           capture_output=True, text=True, timeout=timeout_s)
     reply = (proc.stdout or "").strip()
     return {"rc": proc.returncode, "reply": reply[:2000], "elapsed": int(time.time() - started),
@@ -192,7 +196,7 @@ def main() -> int:
                 emit({"provider": "atomcode", "task": "chat", "ok": False, "result": "LOGIN_FAILED",
                       "login": login_info, "message": "atomcode login not completed"})
                 return 2
-        result = chat(binary, prompt, timeout_s=timeout_s)
+        result = chat(binary, prompt, timeout_s=timeout_s, model=(os.environ.get("ATOMCODE_MODEL") or "").strip())
     except subprocess.TimeoutExpired:
         emit({"provider": "atomcode", "task": "chat", "ok": False, "result": "TIMEOUT"})
         return 1
@@ -205,6 +209,7 @@ def main() -> int:
         "at": now_cn().isoformat(timespec="seconds"),
         "prompt": prompt,
         "prompt_source": source,
+        "model": (os.environ.get("ATOMCODE_MODEL") or "").strip() or "default",
         "binary": binary,
         "login": login_info,
         "chat": result,
