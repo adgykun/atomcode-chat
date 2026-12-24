@@ -85,3 +85,15 @@ python atomcode_chat.py
 
 - 每次对话都消耗 CodingPlan 额度（5 小时窗口），频率别调得太密；
 - 仓库是 public，Actions 分钟不计入额度；cookie 只放 secret，不要写进代码或历史提交。
+
+## Agent 执行者与模型 / 会话链接（探针）
+
+- `agent_probe.py`：列会话（含 `session_id`）、切换执行者（AtomCode / 华为云码道 CodeArts）、列模型、按会话链接继续发消息。
+- 结论详见 [docs/agent-test-report.md](docs/agent-test-report.md)：两执行者可互切（一对话只用一执行者）；CodeArts 侧 5 个模型（DeepSeek/GLM/Kimi），AtomCode 侧 2 个；会话落库后 `dashboard?session=<uuid>` 可还原历史并继续对话，`optimistic-…` 链接不可复用。
+
+```bash
+export ATOMGIT_COOKIE="…; …"
+python agent_probe.py --mode sessions
+python agent_probe.py --mode switch --agent codearts
+python agent_probe.py --mode send --session-id <uuid> --text "继续，只回复：ok"
+```
