@@ -1,0 +1,115 @@
+name: atomcode-web
+
+# 在 GitHub 上直接配置：任务 / 执行者 / 模型 / 对话(session) / 提示词
+# 走 cookie + 固定会话链接（dashboard?session=<id>）续聊，不做本地会话持久化。
+on:
+  workflow_dispatch:
+    inputs:
+      task:
+        description: '任务：send=发/续对话，sessions=列会话，models=列模型'
+        type: choice
+        options: [send, sessions, models]
+        default: send
+      agent:
+        description: '执行者：keep=不变；atomcode=AtomCode；codearts=华为云码道（指定 session 续聊时忽略，沿用会话原执行者）'
+        type: choice
+        options: [keep, atomcode, codearts]
+        default: keep
+      model:
+        description: '模型（keep=保持当前）'
+        type: choice
+        options: [keep, Qwen4-35B-A3B, glm5.3-flash, DeepSeek-V4.1-Flash-1017, GLM-5.3-Flash, GLM-5.3, Kimi-K3.1-Pro, Kimi-K3]
+        default: keep
+      model_custom:
+        description: '自定义模型名（非空则覆盖上面的 model 下拉）'
+        required: false
+        default: ''
+      session:
+        description: '要续的对话 session_id 或 dashboard 链接（留空=新建对话）；可先跑 task=sessions 查 id'
+        required: false
+        default: ''
+      prompt:
+        description: '提示词（留空则按 prompts.txt 轮换）'
+        required: false
+        default: ''
+      timeout:
+        description: '等待回复超时秒数'
+        required: false
+        default: '180'
+
+concurrency:
+  group: atomcode-web
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  web:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      TZ: Asia/Shanghai
+      PYTHONUTF8: "1"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install deps + browser
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt
+          python -m playwright install --with-deps chromium
+
+      - name: Resolve inputs
+        shell: bash
+        env:
+          IN_TASK: ${{ github.event.inputs.task }}
+          IN_AGENT: ${{ github.event.inputs.agent }}
+          IN_MODEL: ${{ github.event.inputs.model }}
+          IN_MODEL_CUSTOM: ${{ github.event.inputs.model_custom }}
+          IN_SESSION: ${{ github.event.inputs.session }}
+          IN_PROMPT: ${{ github.event.inputs.prompt }}
+          IN_TIMEOUT: ${{ github.event.inputs.timeout }}
+        run: |
+          AGENT="$IN_AGENT"; [ "$AGENT" = "keep" ] && AGENT=""
+          MODEL="$IN_MODEL"; [ -n "$IN_MODEL_CUSTOM" ] && MODEL="$IN_MODEL_CUSTOM"; [ "$MODEL" = "keep" ] && MODEL=""
+          {
+            echo "WEB_TASK=$IN_TASK"
+            echo "WEB_AGENT=$AGENT"
+            echo "WEB_MODEL=$MODEL"
+            echo "WEB_SESSION=$IN_SESSION"
+            echo "WEB_TIMEOUT=${IN_TIMEOUT:-180}"
+          } >> "$GITHUB_ENV"
+          PROMPT="$IN_PROMPT"
+          if [ -z "$PROMPT" ]; then
+            PROMPT=$(python -c "import datetime;ls=[l.strip() for l in open('prompts.txt',encoding='utf-8') if l.strip() and not l.startswith('#')];print(ls[datetime.datetime.utcnow().timetuple().tm_yday % len(ls)]) if ls else print('用一句话介绍你自己')")
+          fi
+          { echo "WEB_PROMPT<<__PROMPT_EOF__"; echo "$PROMPT"; echo "__PROMPT_EOF__"; } >> "$GITHUB_ENV"
+
+      - name: Run
+        shell: bash
+        env:
+          ATOMGIT_COOKIE: ${{ secrets.ATOMGIT_COOKIE }}
+        run: |
+          set -o pipefail
+          python atomcode_web.py | tee web-report.jsonl
+
+      - name: Commit transcript
+        if: always()
+        shell: bash
+        run: |
+          if [ -z "$(git status --porcelain -- runs)" ]; then
+            echo "no transcript change"; exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add runs
+          git commit -m "chore: web transcript $(date -u +%Y-%m-%dT%H:%MZ)"
+          git push

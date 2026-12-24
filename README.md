@@ -97,3 +97,42 @@ python agent_probe.py --mode sessions
 python agent_probe.py --mode switch --agent codearts
 python agent_probe.py --mode send --session-id <uuid> --text "继续，只回复：ok"
 ```
+
+## Web 可配置入口（atomcode-web）
+
+在 **Actions → atomcode-web → Run workflow** 里直接下拉选择，就能"选执行者 / 选模型 / 选要续的对话 / 填提示词"。
+
+> 机制：拿 `ATOMGIT_COOKIE` 去打开 `https://atomgit.com/dashboard?session=<id>`（固定会话链接），历史由服务端还原后直接续发——**不需要本地会话持久化**。列会话/模型、发送与抓回复均由 `atomcode_web.py` 通过无头浏览器完成，结果写入 `runs/YYYY-MM.jsonl` 并提交回仓库。
+
+### 输入项
+
+| 输入 | 说明 |
+| --- | --- |
+| `task` | `send`=发/续对话；`sessions`=列出云端会话（拿 session_id）；`models`=列出当前执行者可用模型 |
+| `agent` | `keep`/`atomcode`(AtomCode)/`codearts`(华为云码道)；**已指定 session 续聊时忽略**（沿用该会话原执行者） |
+| `model` | 下拉选模型，`keep`=保持当前；可用：`Qwen4-35B-A3B`、`glm5.3-flash`（AtomCode），`DeepSeek-V4.1-Flash-1017`、`GLM-5.3-Flash`、`GLM-5.3`、`Kimi-K3.1-Pro`、`Kimi-K3`（CodeArts） |
+| `model_custom` | 自定义模型名，非空则覆盖 `model` 下拉 |
+| `session` | 要续的对话 `session_id` 或完整 dashboard 链接；**留空=新建对话** |
+| `prompt` | 提示词，留空则按 `prompts.txt` 当天轮换 |
+| `timeout` | 等待回复超时秒数，默认 180 |
+
+### 怎么拿到"要续的哪个对话"
+
+1. 先跑一次 `task=sessions`，输出里每条会话都有 `session_id`（如 `7e0fca22-…`）；
+2. 或直接从浏览器地址栏 `https://atomgit.com/dashboard?session=<uuid>` 里复制 `uuid`；
+3. 把该 id 填到下一次 `task=send` 的 `session` 输入里即可续上。
+
+### 本地等价命令
+
+```bash
+export ATOMGIT_COOKIE="…; …"        # 或 --cookie-file .atomgit-cookie（Netscape 导出）
+python atomcode_web.py --task sessions
+python atomcode_web.py --task send --session 7e0fca22-... --model Qwen4-35B-A3B --prompt "继续，只回复：ok"
+python atomcode_web.py --task send --prompt "只回复：ok"            # 新建对话
+```
+
+### 注意
+
+- 同一会话同时只能有一个对话操作，若上次被中途打断，可能出现 `session_busy`，稍等或换会话即可；
+- `model`/`agent` 需与服务端套餐白名单匹配，未开通的模型会返回 403（`model is not enabled for codingplan ...`）；
+- `runs/` 会提交回仓库，公开仓库注意内容留痕。
